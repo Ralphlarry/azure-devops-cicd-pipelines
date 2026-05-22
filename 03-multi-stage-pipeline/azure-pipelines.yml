@@ -1,0 +1,127 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  NODE_VERSION: '18.x'
+  APP_NAME: 'epicbook'
+
+stages:
+  # ─────────────────────────────────────────────
+  - stage: Build
+    displayName: '1 — Build'
+    jobs:
+      - job: Build
+        steps:
+          - task: NodeTool@0
+            inputs:
+              versionSpec: $(NODE_VERSION)
+
+          - script: npm ci
+            displayName: 'Install dependencies'
+
+          - script: npm run build
+            displayName: 'Build application'
+
+          - task: ArchiveFiles@2
+            inputs:
+              rootFolderOrFile: 'build'
+              includeRootFolder: false
+              archiveType: zip
+              archiveFile: '$(Build.ArtifactStagingDirectory)/$(APP_NAME)-$(Build.BuildNumber).zip'
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              ArtifactName: drop
+
+  # ─────────────────────────────────────────────
+  - stage: Test
+    displayName: '2 — Test'
+    dependsOn: Build
+    condition: succeeded('Build')
+    jobs:
+      - job: UnitTests
+        steps:
+          - task: NodeTool@0
+            inputs:
+              versionSpec: $(NODE_VERSION)
+
+          - script: npm ci
+            displayName: 'Install dependencies'
+
+          - script: npm test -- --ci --coverage
+            displayName: 'Run unit tests'
+
+          - task: PublishTestResults@2
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: '**/test-results.xml'
+            condition: always()
+
+          - task: PublishCodeCoverageResults@1
+            inputs:
+              codeCoverageTool: Cobertura
+              summaryFileLocation: '**/coverage/cobertura-coverage.xml'
+            condition: always()
+
+  # ─────────────────────────────────────────────
+  - stage: Publish
+    displayName: '3 — Publish to Staging'
+    dependsOn: Test
+    condition: succeeded('Test')
+    jobs:
+      - deployment: DeployStaging
+        environment: staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: DownloadBuildArtifacts@0
+                  inputs:
+                    artifactName: drop
+                    downloadPath: '$(System.ArtifactsDirectory)'
+
+                - script: |
+                    echo "Deploying $(APP_NAME)-$(Build.BuildNumber).zip to staging server"
+                    # Add your staging deployment command here
+                    # e.g.: scp, az webapp deploy, etc.
+                  displayName: 'Deploy to staging'
+
+                - script: |
+                    # Health check against staging URL
+                    curl -f http://$STAGING_HOST/health || exit 1
+                  displayName: 'Staging health check'
+                  env:
+                    STAGING_HOST: $(STAGING_HOST)
+
+  # ─────────────────────────────────────────────
+  - stage: Deploy
+    displayName: '4 — Deploy to Production'
+    dependsOn: Publish
+    condition: succeeded('Publish')
+    jobs:
+      - deployment: DeployProduction
+        environment: production    # ← requires manual approval in Azure DevOps
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: DownloadBuildArtifacts@0
+                  inputs:
+                    artifactName: drop
+                    downloadPath: '$(System.ArtifactsDirectory)'
+
+                - script: |
+                    echo "Deploying $(APP_NAME)-$(Build.BuildNumber).zip to production"
+                    # Production deployment command
+                  displayName: 'Deploy to production'
+
+                - script: |
+                    curl -f http://$PROD_HOST/health || exit 1
+                  displayName: 'Production health check'
+                  env:
+                    PROD_HOST: $(PROD_HOST)

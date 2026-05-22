@@ -1,0 +1,83 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  ACR_NAME: 'dmiregistry'
+  IMAGE_NAME: 'epicbook'
+  AKS_CLUSTER: 'dmi-aks'
+  AKS_RG: 'rg-dmi'
+  NAMESPACE: 'epicbook'
+  HELM_CHART_PATH: './helm/epicbook'
+
+stages:
+  - stage: BuildAndPush
+    displayName: '1 — Docker Build and Push to ACR'
+    jobs:
+      - job: Docker
+        steps:
+          - task: Docker@2
+            displayName: 'Build and push image to ACR'
+            inputs:
+              containerRegistry: 'acr-service-connection'   # Azure service connection name
+              repository: '$(IMAGE_NAME)'
+              command: 'buildAndPush'
+              Dockerfile: 'Dockerfile'
+              tags: |
+                $(Build.BuildNumber)
+                latest
+
+          - script: |
+              echo "Image pushed: $(ACR_NAME).azurecr.io/$(IMAGE_NAME):$(Build.BuildNumber)"
+            displayName: 'Log image reference'
+
+  - stage: Deploy
+    displayName: '2 — Deploy to AKS'
+    dependsOn: BuildAndPush
+    condition: succeeded('BuildAndPush')
+    jobs:
+      - deployment: DeployAKS
+        environment: aks-production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: 'Get AKS credentials'
+                  inputs:
+                    azureSubscription: 'azure-service-connection'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az aks get-credentials \
+                        --resource-group $(AKS_RG) \
+                        --name $(AKS_CLUSTER) \
+                        --overwrite-existing
+
+                - task: HelmDeploy@0
+                  displayName: 'Helm upgrade/install'
+                  inputs:
+                    connectionType: None
+                    namespace: $(NAMESPACE)
+                    command: upgrade
+                    chartType: FilePath
+                    chartPath: $(HELM_CHART_PATH)
+                    releaseName: epicbook
+                    overrideValues: |
+                      image.repository=$(ACR_NAME).azurecr.io/$(IMAGE_NAME)
+                      image.tag=$(Build.BuildNumber)
+                    install: true
+                    waitForExecution: true
+
+                - script: |
+                    kubectl rollout status deployment/epicbook -n $(NAMESPACE) --timeout=5m
+                  displayName: 'Verify rollout'
+
+                - script: |
+                    kubectl get pods -n $(NAMESPACE)
+                    kubectl get svc -n $(NAMESPACE)
+                  displayName: 'Show deployment status'

@@ -1,0 +1,77 @@
+trigger:
+  branches:
+    include:
+      - main
+      - feature/*
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  NODE_VERSION: '18.x'
+
+stages:
+  - stage: CI
+    displayName: 'Build and Test'
+    jobs:
+      - job: Build
+        displayName: 'Install, Lint, Test'
+        steps:
+          - task: NodeTool@0
+            displayName: 'Use Node.js $(NODE_VERSION)'
+            inputs:
+              versionSpec: $(NODE_VERSION)
+
+          - script: |
+              node -v
+              npm -v
+            displayName: 'Print versions'
+
+          - script: npm ci
+            displayName: 'Install dependencies (npm ci)'
+
+          - script: npm run lint
+            displayName: 'Run linter'
+            continueOnError: false
+
+          - script: npm test -- --ci --coverage
+            displayName: 'Run tests with coverage'
+
+          - task: PublishTestResults@2
+            displayName: 'Publish test results'
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '**/test-results.xml'
+            condition: always()
+
+          - task: PublishCodeCoverageResults@1
+            displayName: 'Publish code coverage'
+            inputs:
+              codeCoverageTool: 'Cobertura'
+              summaryFileLocation: '**/coverage/cobertura-coverage.xml'
+            condition: always()
+
+          - script: npm run build
+            displayName: 'Build application'
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+          - task: ArchiveFiles@2
+            displayName: 'Archive build artefact'
+            inputs:
+              rootFolderOrFile: '$(System.DefaultWorkingDirectory)/build'
+              includeRootFolder: false
+              archiveType: 'zip'
+              archiveFile: '$(Build.ArtifactStagingDirectory)/app.zip'
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish build artefact'
+            inputs:
+              PathtoPublish: '$(Build.ArtifactStagingDirectory)'
+              ArtifactName: 'drop'
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
